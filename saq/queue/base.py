@@ -5,7 +5,6 @@ Base Queue class
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import json
 import logging
 import typing as t
@@ -58,12 +57,6 @@ class JobError(Exception):
             f"Job {job.id} {job.status}\n\nThe above job failed with the following error:\n\n{job.error}"
         )
         self.job = job
-
-
-# The children sets of the batch() blocks open in the current context.
-_batches: contextvars.ContextVar[tuple[set[Job], ...]] = contextvars.ContextVar(
-    "saq_batches", default=()
-)
 
 
 class Queue(ABC):
@@ -530,16 +523,12 @@ class Queue(ABC):
                     await queue.enqueue("test")  # This will get cancelled
                     raise asyncio.CancelledError
         """
-        children: set[Job] = set()
+        children = set()
 
         async def track_child(job: Job) -> None:
-            # Only jobs enqueued from this block (or tasks it starts), not from
-            # other tasks that share the queue.
-            if any(batch is children for batch in _batches.get()):
-                children.add(job)
+            children.add(job)
 
         self.register_before_enqueue(track_child)
-        token = _batches.set((*_batches.get(), children))
 
         try:
             yield
@@ -550,7 +539,6 @@ class Queue(ABC):
             )
             raise
         finally:
-            _batches.reset(token)
             self.unregister_before_enqueue(track_child)
 
     async def _before_enqueue(self, job: Job) -> None:
